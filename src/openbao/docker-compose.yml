@@ -1,0 +1,90 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Official OpenBao image (openbao/openbao on
+    # Docker Hub, built by the OpenBao project),
+    # version-pinned to 2.7.3 for amd64 and arm64
+    # (verified from the registry index), not latest.
+    # The image default command is a volatile dev
+    # server; the command below instead runs a real
+    # single-node server with Raft integrated storage.
+    image: openbao/openbao:2.7.3
+    container_name: __APP_ID__
+    restart: unless-stopped
+    volumes:
+      # /openbao/file is the TOS data folder. It holds
+      # the Raft integrated storage (raft/), the seeded
+      # server config (openbao.hcl, created on first
+      # start only if absent, so it can be edited) and
+      # the generated .unseal-key / .root-token files
+      # (mode 600, see the command note). No external
+      # database is needed. An empty folder is safe:
+      # first start seeds the config, initializes
+      # OpenBao and enables a KV v2 engine at secret/
+      # (verified live).
+      - /Volume1/DockerAppData/__APP_ID__/data:/openbao/file
+    # Web UI and API port only (8200 inside the
+    # container). The Raft cluster listener is bound
+    # to loopback inside the container (8201) and is
+    # not published; this is a single-node install.
+    ports:
+      - "18182:8200"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+    # user: "0:0" is DELIBERATE, same shape as
+    # Semaphore UI / Kafbat UI. The image runs as the
+    # unprivileged openbao user (UID 100) by design,
+    # so a TOS data folder created root-owned would
+    # make the Raft storage unwritable and the
+    # container would fail on first boot. The wrapper
+    # below starts as root only to seed the config,
+    # own the Raft directory to the openbao user and
+    # hold the key files root-only (mode 600, so the
+    # server process itself cannot read them); the
+    # server itself is dropped to the openbao user
+    # with the image's su-exec.
+    user: "0:0"
+    # No credential is packaged. OpenBao must be
+    # initialized once (generating an unseal key and
+    # an initial root token) and unsealed after every
+    # restart. There is no external KMS/HSM in a
+    # single TOS container to auto-unseal from, so
+    # this command initializes on first start with a
+    # single unseal key (1-of-1), saves the key and
+    # the root token as .unseal-key / .root-token
+    # (mode 600) in the data folder, enables KV v2 at
+    # secret/, and on later starts unseals with the
+    # saved key. WARNING, disclosed in all 26
+    # languages: anyone who can read the data folder
+    # (including backups of it) can unseal OpenBao
+    # and use the root token, so NAS accounts and
+    # backups must be protected accordingly. Sign in
+    # with the root token, then create your own auth
+    # method and policies. If the key file is deleted
+    # the server stays sealed and must be unsealed
+    # manually in the UI. The seeded config serves
+    # plain HTTP (tls_disable): unseal keys,
+    # tokens and secrets cross the LAN unencrypted,
+    # so use it only on a trusted LAN and never
+    # expose it to the internet (see the .lang).
+    command: ["sh", "-c", "mkdir -p /openbao/file/raft; if [ ! -e /openbao/file/openbao.hcl ]; then printf '%s\\n' 'ui = true' 'api_addr = \"http://127.0.0.1:8200\"' 'cluster_addr = \"http://127.0.0.1:8201\"' 'storage \"raft\" {' '  path = \"/openbao/file/raft\"' '  node_id = \"tos-openbao-1\"' '}' 'listener \"tcp\" {' '  address = \"0.0.0.0:8200\"' '  cluster_address = \"127.0.0.1:8201\"' '  tls_disable = true' '}' > /openbao/file/openbao.hcl; fi; chown -R openbao:openbao /openbao/file/raft 2>/dev/null || true; export BAO_ADDR=http://127.0.0.1:8200; unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; if [ -n \"$$BAO_SKIP_DROP_ROOT\" ]; then bao server -config=/openbao/file/openbao.hcl & else su-exec openbao bao server -config=/openbao/file/openbao.hcl & fi; pid=$$!; trap 'kill -TERM $$pid 2>/dev/null; wait $$pid 2>/dev/null; exit 0' TERM INT; i=0; while [ $$i -lt 60 ]; do wget -q -O /dev/null $$BAO_ADDR/v1/sys/seal-status && break; kill -0 $$pid 2>/dev/null || break; i=$$((i+1)); sleep 1; done; first=0; if wget -q -O - $$BAO_ADDR/v1/sys/init | grep -q '\"initialized\":false'; then umask 077; if bao operator init -key-shares=1 -key-threshold=1 -format=json > /openbao/file/.init.json; then sed -n 's/.*\"root_token\": *\"\\([^\"]*\\)\".*/\\1/p' /openbao/file/.init.json > /openbao/file/.root-token; awk '/\"unseal_keys_b64\"/{f=1;next} f&&/\"/{gsub(/[\" ,]/,\"\");print;exit}' /openbao/file/.init.json > /openbao/file/.unseal-key; chmod 600 /openbao/file/.root-token /openbao/file/.unseal-key; rm -f /openbao/file/.init.json; first=1; echo 'OpenBao initialized: unseal key and root token saved in the app data folder'; fi; fi; if [ -s /openbao/file/.unseal-key ]; then bao operator unseal \"$$(cat /openbao/file/.unseal-key)\" >/dev/null 2>&1 || true; fi; if [ $$first = 1 ] && [ -s /openbao/file/.root-token ]; then BAO_TOKEN=\"$$(cat /openbao/file/.root-token)\" bao secrets enable -path=secret kv-v2 >/dev/null 2>&1 || true; fi; wait $$pid"]
+    healthcheck:
+      # The image ships no HEALTHCHECK, so the compose
+      # probes the upstream seal-status endpoint with
+      # the image's wget; it answers 200 once the
+      # server is up, sealed or unsealed. Proxy
+      # variables are unset first so the probe always
+      # goes directly to loopback. Verified live:
+      # exit 0 against the running server, exit 1
+      # against a wrong port.
+      test: ["CMD-SHELL", "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; wget -q -O /dev/null http://127.0.0.1:8200/v1/sys/seal-status || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18182
+    protocol: http
