@@ -12,17 +12,17 @@ services:
     image: openbao/openbao:2.7.3
     container_name: __APP_ID__
     restart: unless-stopped
+    # /openbao/file is the TOS data folder. It holds
+    # the Raft integrated storage (raft/), the seeded
+    # server config (openbao.hcl, created on first
+    # start only if absent, so it can be edited) and
+    # the generated .unseal-key / .root-token files
+    # (mode 600, see the command note). No external
+    # database is needed. An empty folder is safe:
+    # first start seeds the config, initializes
+    # OpenBao and enables a KV v2 engine at secret/
+    # (verified live).
     volumes:
-      # /openbao/file is the TOS data folder. It holds
-      # the Raft integrated storage (raft/), the seeded
-      # server config (openbao.hcl, created on first
-      # start only if absent, so it can be edited) and
-      # the generated .unseal-key / .root-token files
-      # (mode 600, see the command note). No external
-      # database is needed. An empty folder is safe:
-      # first start seeds the config, initializes
-      # OpenBao and enables a KV v2 engine at secret/
-      # (verified live).
       - /Volume1/DockerAppData/__APP_ID__/data:/openbao/file
     # Web UI and API port only (8200 inside the
     # container). The Raft cluster listener is bound
@@ -32,19 +32,19 @@ services:
       - "18182:8200"
     environment:
       - TZ=${TZ:-Asia/Shanghai}
-    # user: "0:0" is DELIBERATE, same shape as
-    # Semaphore UI / Kafbat UI. The image runs as the
-    # unprivileged openbao user (UID 100) by design,
-    # so a TOS data folder created root-owned would
-    # make the Raft storage unwritable and the
-    # container would fail on first boot. The wrapper
-    # below starts as root only to seed the config,
-    # own the Raft directory to the openbao user and
-    # hold the key files root-only (mode 600, so the
-    # server process itself cannot read them); the
-    # server itself is dropped to the openbao user
-    # with the image's su-exec.
-    user: "0:0"
+    # V1 fix 2026-12-14: the image runs as the
+    # unprivileged openbao user (UID 100) by design.
+    # The TOS installer chowns the data folder to this
+    # user, so the Raft storage stays writable without
+    # root. Caveat: the wrapper below used to run as
+    # root to hold the key files root-only (mode 600,
+    # unreadable by the server itself); as the openbao
+    # user those files are now owned by openbao and
+    # readable by the server process. NAS account and
+    # backup protection remain the control (see the
+    # .lang). The chown in the wrapper is a harmless
+    # no-op now (fails silently, guarded by || true).
+    user: "openbao"
     # No credential is packaged. OpenBao must be
     # initialized once (generating an unseal key and
     # an initial root token) and unsealed after every
